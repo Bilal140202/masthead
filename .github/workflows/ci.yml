@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies
+        run: bun install
+
+      - name: Validate Prisma schemas (postgres + demo)
+        run: |
+          bunx prisma validate --schema prisma/schema.prisma
+          DATABASE_URL="file:./db/ci.db" bunx prisma validate --schema prisma/schema.demo.prisma
+
+      - name: Lint
+        run: bun run lint
+
+      - name: Unit tests (safety core)
+        run: bun run test
+
+      - name: Build
+        run: bunx prisma generate --schema prisma/schema.prisma && bun run build
+        env:
+          DATABASE_URL: postgresql://ci:ci@localhost:5432/ci
+          APP_SECRET: ci-secret-not-used-at-runtime
+
+      # CI NEVER publishes and never contacts real providers.

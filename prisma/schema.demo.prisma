@@ -1,0 +1,382 @@
+// Masthead — production schema (PostgreSQL).
+// NOTE: models deliberately avoid Prisma enums and Json column types so that the
+// SQLite demo profile (prisma/schema.demo.prisma) can mirror this schema exactly.
+// Status fields are validated in TypeScript (src/lib/core/*) — never by the LLM.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ────────────────────────────── Auth & settings ──────────────────────────────
+
+model User {
+  id           String    @id @default(cuid())
+  email        String    @unique
+  passwordHash String
+  role         String    @default("admin") // admin | operator | viewer
+  createdAt    DateTime  @default(now())
+  sessions     Session[]
+  approvals    ApprovalEvent[]
+}
+
+model Session {
+  id        String    @id @default(cuid())
+  userId    String
+  tokenHash String    @unique
+  expiresAt DateTime
+  revokedAt DateTime?
+  userAgent String    @default("")
+  ip        String    @default("")
+  createdAt DateTime  @default(now())
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model AuthAttempt {
+  id        String   @id @default(cuid())
+  email     String   @default("")
+  ip        String   @default("")
+  success   Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@index([ip, createdAt])
+  @@index([email, createdAt])
+}
+
+model AppSetting {
+  key       String   @id
+  value     String // serialized JSON
+  updatedAt DateTime @updatedAt
+}
+
+// ────────────────────────────── Research & claims ────────────────────────────
+
+model ResearchItem {
+  id          String   @id @default(cuid())
+  topic       String
+  summary     String   @default("")
+  category    String   @default("TECH") // TECH | AI | PRODUCT | RESEARCH | DISCUSSION | EVERGREEN
+  sourceType  String   @default("MODEL") // MODEL | WEB | EVERGREEN
+  sourceUrl   String   @default("")
+  rawJson     String   @default("{}")
+  score       Float    @default(0)
+  status      String   @default("DISCOVERED") // DISCOVERED | PROMOTED | REJECTED
+  createdAt   DateTime @default(now())
+
+  claims Claim[]
+  ideas  Idea[]
+
+  @@index([status, createdAt])
+  @@index([topic])
+}
+
+model Claim {
+  id                 String  @id @default(cuid())
+  researchItemId     String
+  statement          String
+  sourceUrl          String  @default("")
+  evidence           String  @default("")
+  claimType          String  @default("FACT") // FACT | OPINION | INFERENCE | SPECULATION | PERSONAL_EXPERIENCE
+  confidence         Float   @default(0.5)
+  verificationStatus String  @default("UNVERIFIED") // UNVERIFIED | CORROBORATED | CONTRADICTED | RETRACTED
+
+  researchItem ResearchItem @relation(fields: [researchItemId], references: [id], onDelete: Cascade)
+
+  @@index([researchItemId])
+}
+
+model Idea {
+  id             String   @id @default(cuid())
+  researchItemId String?
+  title          String
+  rationale      String   @default("")
+  pillar         String   @default("GENERAL")
+  score          Float    @default(0)
+  status         String   @default("CANDIDATE") // CANDIDATE | STRATEGIZED | DRAFTED | ARCHIVED | REJECTED
+  createdAt      DateTime @default(now())
+
+  researchItem ResearchItem? @relation(fields: [researchItemId], references: [id])
+  angles       Angle[]
+  posts        Post[]
+
+  @@index([status, createdAt])
+}
+
+model Angle {
+  id        String   @id @default(cuid())
+  ideaId    String
+  statement String
+  rationale String   @default("")
+  chosen    Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  idea Idea @relation(fields: [ideaId], references: [id], onDelete: Cascade)
+
+  @@index([ideaId])
+}
+
+// ────────────────────────────── Content ──────────────────────────────────────
+
+model Post {
+  id               String    @id @default(cuid())
+  ideaId           String?
+  topic            String
+  status           String    @default("DISCOVERED") // see src/lib/core/state-machine.ts
+  currentVersionId String?
+  voiceProfileId   String?
+  revisionRound    Int       @default(0)
+  failureReason    String    @default("")
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  idea          Idea?              @relation(fields: [ideaId], references: [id])
+  voiceProfile  VoiceProfile?      @relation(fields: [voiceProfileId], references: [id])
+  versions      PostVersion[]
+  variants      PlatformVariant[]
+  evaluations   QualityEvaluation[]
+  approvalEvents ApprovalEvent[]
+  schedules     Schedule[]
+  outbox        PublicationOutbox[]
+  publications  Publication[]
+
+  @@index([status])
+  @@index([createdAt])
+}
+
+model PostVersion {
+  id            String   @id @default(cuid())
+  postId        String
+  versionNumber Int
+  body          String // canonical draft (X-style source)
+  hook          String   @default("")
+  instruction   String   @default("") // iteration instruction that produced this version
+  authorType    String   @default("AI") // AI | HUMAN
+  voiceJson     String   @default("{}") // voice profile snapshot used
+  claimsJson    String   @default("[]") // claim ids referenced
+  createdAt     DateTime @default(now())
+
+  post     Post              @relation(fields: [postId], references: [id], onDelete: Cascade)
+  variants PlatformVariant[]
+
+  @@unique([postId, versionNumber])
+  @@index([postId])
+}
+
+model PlatformVariant {
+  id           String   @id @default(cuid())
+  versionId    String
+  postId       String
+  platform     String   // X | THREADS
+  body         String
+  threadItems  String   @default("[]") // serialized JSON array of thread items
+  isThread     Boolean  @default(false)
+  validationJson String @default("{}") // deterministic validator report
+  createdAt    DateTime @default(now())
+
+  version PostVersion @relation(fields: [versionId], references: [id], onDelete: Cascade)
+  post    Post        @relation(fields: [postId], references: [id], onDelete: Cascade)
+
+  @@unique([versionId, platform])
+  @@index([postId])
+}
+
+model QualityEvaluation {
+  id           String   @id @default(cuid())
+  versionId    String
+  postId       String
+  critic       String   // originality | factuality | voice | anti_slop | platform_fit | hook | coherence | editorial_value | repetition | engagement
+  verdict      String   // PASS | WARN | FAIL
+  score        Float    @default(0)
+  evidenceJson String   @default("[]")
+  round        Int      @default(0)
+  createdAt    DateTime @default(now())
+
+  post Post @relation(fields: [postId], references: [id], onDelete: Cascade)
+
+  @@index([versionId])
+  @@index([postId, critic])
+}
+
+// ────────────────────────────── Approval & scheduling ────────────────────────
+
+model ApprovalEvent {
+  id        String   @id @default(cuid())
+  postId    String
+  versionId String
+  userId    String
+  action    String   // APPROVE | REJECT | ITERATE | SCHEDULE
+  comment   String   @default("")
+  createdAt DateTime @default(now())
+
+  post Post @relation(fields: [postId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id])
+
+  @@index([postId, versionId])
+}
+
+model Schedule {
+  id           String   @id @default(cuid())
+  postId       String
+  versionId    String
+  platform     String
+  scheduledFor DateTime
+  timezone     String   @default("UTC")
+  status       String   @default("ACTIVE") // ACTIVE | FIRED | CANCELLED
+  createdAt    DateTime @default(now())
+
+  post Post @relation(fields: [postId], references: [id], onDelete: Cascade)
+
+  @@index([status, scheduledFor])
+  @@index([postId])
+}
+
+// ────────────────────────────── Outbox & publishing ──────────────────────────
+
+model PublicationOutbox {
+  id             String    @id @default(cuid())
+  postId         String
+  versionId      String
+  platform       String
+  idempotencyKey String    @unique // postId + versionId + platform
+  status         String    @default("OUTBOX") // OUTBOX | PUBLISH_REQUESTED | PROVIDER_ACCEPTED | PUBLISHED | FAILED | SKIPPED
+  attempts       Int       @default(0)
+  maxAttempts    Int       @default(5)
+  scheduledFor   DateTime?
+  lastError      String    @default("")
+  nextRetryAt    DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  post         Post          @relation(fields: [postId], references: [id], onDelete: Cascade)
+  publications Publication[]
+
+  @@index([status, nextRetryAt])
+  @@index([postId, versionId])
+}
+
+model Publication {
+  id             String   @id @default(cuid())
+  outboxId       String
+  postId         String
+  versionId      String
+  platform       String
+  externalId     String   @default("")
+  externalUrl    String   @default("")
+  publishedAt    DateTime @default(now())
+  rawResponseJson String  @default("{}")
+
+  outbox   PublicationOutbox @relation(fields: [outboxId], references: [id], onDelete: Cascade)
+  post     Post              @relation(fields: [postId], references: [id], onDelete: Cascade)
+  metrics  MetricSnapshot[]
+
+  @@unique([postId, versionId, platform]) // deterministic idempotency at DB level
+  @@index([postId])
+}
+
+// ────────────────────────────── Analytics ────────────────────────────────────
+
+model MetricSnapshot {
+  id            String   @id @default(cuid())
+  publicationId String
+  platform      String
+  capturedAt    DateTime @default(now())
+  impressions   Int?
+  likes         Int?
+  replies       Int?
+  reposts       Int?
+  quotes        Int?
+  clicks        Int?
+  rawJson       String   @default("{}")
+
+  publication Publication @relation(fields: [publicationId], references: [id], onDelete: Cascade)
+
+  @@index([publicationId, capturedAt])
+}
+
+// ────────────────────────────── Editorial config ─────────────────────────────
+
+model VoiceProfile {
+  id         String   @id @default(cuid())
+  name       String   @default("default")
+  isDefault  Boolean  @default(false)
+  configJson String   @default("{}") // tone, sentence_length, vocabulary, humor, ...
+  memoryJson String   @default("[]") // approved-content voice memory
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  posts Post[]
+
+  @@unique([name])
+}
+
+model EditorialPreference {
+  id        String   @id @default(cuid())
+  key       String   @unique // posting_windows, banned_topics, pillars, cadence...
+  valueJson String   @default("{}")
+  updatedAt DateTime @updatedAt
+}
+
+model StrategyReport {
+  id                 String   @id @default(cuid())
+  periodStart        DateTime
+  periodEnd          DateTime
+  summary            String   @default("")
+  recommendationsJson String  @default("[]")
+  metricsJson        String   @default("{}")
+  createdAt          DateTime @default(now())
+}
+
+// ────────────────────────────── Jobs & observability ─────────────────────────
+
+model Job {
+  id          String    @id @default(cuid())
+  queueId     String    @default("") // BullMQ job id
+  type        String    // research | generate | critic | iterate | analytics | schedule | publish
+  status      String    @default("QUEUED") // QUEUED | RUNNING | COMPLETED | FAILED | RETRYING | CANCELLED
+  attempts    Int       @default(0)
+  maxAttempts Int       @default(3)
+  payloadJson String    @default("{}")
+  resultJson  String    @default("{}")
+  error       String    @default("")
+  startedAt   DateTime?
+  finishedAt  DateTime?
+  createdAt   DateTime  @default(now())
+  attemptsLog JobAttempt[]
+
+  @@unique([queueId, type])
+  @@index([status, createdAt])
+  @@index([type])
+}
+
+model JobAttempt {
+  id        String    @id @default(cuid())
+  jobId     String
+  attempt   Int
+  startedAt DateTime  @default(now())
+  finishedAt DateTime?
+  error     String    @default("")
+
+  job Job @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@index([jobId])
+}
+
+model SystemEvent {
+  id          String   @id @default(cuid())
+  level       String   @default("INFO") // INFO | WARN | ALERT | ERROR
+  service     String   @default("app")
+  event       String
+  message     String   @default("")
+  contextJson String   @default("{}")
+  createdAt   DateTime @default(now())
+
+  @@index([level, createdAt])
+  @@index([event])
+}

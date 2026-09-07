@@ -1,0 +1,17 @@
+node_modules
+.next
+.git
+.env
+.env.*
+backups
+db
+*.log
+.agent-state
+worklog.md
+.zscripts
+download
+examples
+tests
+.coverage
+Dockerfile
+docker-compose.yml

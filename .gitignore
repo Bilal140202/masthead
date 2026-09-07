@@ -1,2 +1,43 @@
-skills/
+# Dependencies & build
 node_modules/
+.next/
+out/
+*.tsbuildinfo
+next-env.d.ts
+
+# Environment & secrets — NEVER commit
+.env
+.env.*
+!.env.example
+
+# Local databases (demo profile)
+db/
+*.db
+*.db-journal
+
+# Runtime artifacts
+dev.log
+server.log
+*.log
+backups/
+
+# Agent working state (internal, not part of the product)
+.agent-state/
+worklog.md
+agent-ctx/
+
+# Sandbox artifacts
+.zscripts/
+download/
+examples/
+Caddyfile
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Sandbox internals (not part of the product)
+skills/
+mini-services/
